@@ -122,7 +122,9 @@ depth from 1 to 16 calls on the same held-out boards.
 The notebook trains the ordered `CONFIGS` list sequentially. `plain` uses
 sigmoid predictions. `sinkhorn2` applies two rounds of row and column
 normalization to each sigmoid prediction. `sinkhorn_relu` uses ReLU scores
-with the same normalization. ReLU requires at least one Sinkhorn iteration.
+with the same normalization. `sinkhorn_exp` uses exponential scores,
+with the logits passed directly to log-space Sinkhorn as log scores.
+ReLU and exponential scores require at least one Sinkhorn iteration.
 The normalization also applies to the final prediction used by BCE and
 decoding. The training cell shows the live loss plot and waits for the queue
 to finish. An interrupt waits for the worker to stop and save its checkpoint.

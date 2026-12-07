@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "notebooks"))
 from _shared.queens_data import fixed_evaluation_splits, split_puzzles
 from _shared.queens_dfm_training import QueensDFMRun, epoch_loss_history
 from _shared.queens_confidence_sampling import load_trained_dfm
-from _shared.queens_rollout import QueensRolloutModel, QueensRolloutRun
+from _shared.queens_rollout import QueensRolloutModel, QueensRolloutRun, rollout_logits
 
 
 class TinyDFM(torch.nn.Module):
@@ -41,6 +41,24 @@ def pairs(count=200):
 
 
 class TrainingTests(unittest.TestCase):
+    def test_exponential_rollout_learns_from_negative_logits(self):
+        model = TinyDFM()
+        model.board_size = 8
+        coloring = torch.zeros(1, 8, 8, dtype=torch.long)
+        with self.assertRaisesRegex(ValueError, "Sinkhorn"):
+            rollout_logits(model, coloring, activation="exp")
+        scores = torch.full((1, 1, 8, 8), -2.0, requires_grad=True)
+        with patch.object(model, "forward", return_value=scores):
+            logits = rollout_logits(model, coloring, passes=1, sinkhorn_iterations=2,
+                                    activation="exp")
+        torch.testing.assert_close(logits.sigmoid(), torch.full((1, 8, 8), 1 / 8))
+        loss = torch.nn.functional.binary_cross_entropy_with_logits(
+            logits, torch.eye(8).unsqueeze(0),
+        )
+        gradient, = torch.autograd.grad(loss, scores)
+        self.assertTrue(torch.isfinite(gradient).all())
+        self.assertGreater(gradient.abs().max().item(), 0)
+
     def test_rollout_runner_uses_eight_passes_in_training_and_validation(self):
         with tempfile.TemporaryDirectory() as directory, patch(
             "_shared.queens_rollout.QueensRolloutModel",

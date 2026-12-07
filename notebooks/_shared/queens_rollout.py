@@ -26,16 +26,18 @@ class QueensRolloutModel(QueensDFM):
 
 
 def validate_activation(activation, sinkhorn_iterations):
-    if activation not in ("sigmoid", "relu"):
-        raise ValueError("activation must be 'sigmoid' or 'relu'.")
-    if activation == "relu" and sinkhorn_iterations < 1:
-        raise ValueError("ReLU requires at least one Sinkhorn iteration.")
+    if activation not in ("sigmoid", "relu", "exp"):
+        raise ValueError("activation must be 'sigmoid', 'relu', or 'exp'.")
+    if activation != "sigmoid" and sinkhorn_iterations < 1:
+        raise ValueError(f"{activation} requires at least one Sinkhorn iteration.")
 
 
 def _normalize_queen_logits(logits, iterations, activation):
     """Alternate row and column normalization of positive scores in log space."""
     scores = logits.float()
-    if activation == "relu":
+    if activation == "exp":
+        log_probs = scores
+    elif activation == "relu":
         # A positive floor keeps zero rows and columns normalizable.
         log_probs = scores.relu().clamp_min(torch.finfo(scores.dtype).eps).log()
     else:
