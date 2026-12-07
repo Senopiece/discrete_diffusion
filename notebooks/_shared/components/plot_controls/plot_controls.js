@@ -10,7 +10,8 @@ export default {
       model.set("selected", { ...model.get("selected"), [group.id]: values });
       model.save_changes();
     };
-    for (const group of model.get("groups")) {
+    const groups = model.get("groups");
+    for (const group of groups) {
       const section = document.createElement("section");
       section.dataset.group = group.id;
       section.setAttribute("aria-label", group.label);
@@ -67,11 +68,27 @@ export default {
       section.append(choices);
       el.append(section);
     }
+    const keys = model.get("browser_trace_keys") || [];
+    let graph = null;
+    const applyFilters = () => {
+      if (!graph?.data || graph.data.length !== keys.length) return;
+      const selected = model.get("selected");
+      const visible = keys.map(key => key.every((value, i) =>
+        selected[groups[i].id]?.includes(value)));
+      if (visible.every((value, i) => value === (graph.data[i].visible !== false))) return;
+      const plotly = graph.ownerDocument.defaultView.Plotly;
+      if (plotly) {
+        plotly.restyle(graph, { visible });
+      } else {
+        model.send({ type: "apply_filters" });
+      }
+    };
     const update = () => {
       const selected = model.get("selected");
       for (const { button, group, option } of buttons) {
         button.setAttribute("aria-pressed", String((selected[group] || []).includes(option)));
       }
+      applyFilters();
     };
     model.on("change:selected", update);
     update();
@@ -91,6 +108,16 @@ export default {
       frame = requestAnimationFrame(() => {
         const current = el.closest(".queens-comparison")?.firstElementChild;
         if (!current) return;
+        if (keys.length && !graph) {
+          const plot = current.matches(".js-plotly-plot") ? current : current.querySelector(".js-plotly-plot");
+          if (plot?.on) {
+            graph = plot;
+            graph.on("plotly_afterplot", applyFilters);
+            applyFilters();
+          } else {
+            measure();
+          }
+        }
         if (current !== chart) {
           if (chart) {
             observer.unobserve(chart);
@@ -112,6 +139,7 @@ export default {
     measure();
     return () => {
       observer.disconnect();
+      graph?.removeListener("plotly_afterplot", applyFilters);
       if (chart) chart.removeEventListener("wheel", onChartWheel);
       cancelAnimationFrame(frame);
       model.off("change:selected", update);

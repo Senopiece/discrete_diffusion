@@ -66,10 +66,14 @@ def epoch_loss_history(history, *, samples_per_epoch, batch_size):
 class QueensDFMRun:
     """One model, one synthetic dataset, and an explicit optimizer-update budget."""
 
+    checkpoint_format = CHECKPOINT_FORMAT
+    conditioning_mode = QueensDFM.conditioning_mode
+
     def __init__(self, puzzles, checkpoint_path, *, device="cpu", seed=17,
                  batch_size=128, samples_per_epoch=4096, epochs=440,
                  learning_rate=2e-4, weight_decay=1e-4, use_time_conditioning=True, resume=True,
-                 validation_puzzles=DEFAULT_VALIDATION_PUZZLES, test_puzzles=DEFAULT_TEST_PUZZLES):
+                 validation_puzzles=DEFAULT_VALIDATION_PUZZLES, test_puzzles=DEFAULT_TEST_PUZZLES,
+                 split_seed=None, base_channels=64):
         self.puzzles = puzzles
         self.checkpoint_path = Path(checkpoint_path)
         self.seed = int(seed)
@@ -80,12 +84,12 @@ class QueensDFMRun:
             raise ValueError("Batch size, epoch budget and samples per epoch must be positive.")
         self.steps_per_epoch = math.ceil(self.samples_per_epoch / self.batch_size)
         self.target_steps = int(epochs) * self.steps_per_epoch
-        self.model_config = dict(board_size=BOARD_SIZE, base_channels=64)
+        self.model_config = dict(board_size=BOARD_SIZE, base_channels=base_channels)
         if use_time_conditioning:
             self.model_config.update(time_dim=128, time_embedding_scale=100.0)
         else:
             self.model_config["use_time_conditioning"] = False
-        self.splits = split_puzzles(len(puzzles["regions"]), seed=self.seed)
+        self.splits = split_puzzles(len(puzzles["regions"]), seed=self.seed if split_seed is None else split_seed)
         self.evaluation_config = dict(validation_puzzles=int(validation_puzzles), test_puzzles=int(test_puzzles))
         self.evaluation_splits = fixed_evaluation_splits(self.splits, **self.evaluation_config)
         self.learning_rate, self.weight_decay = float(learning_rate), float(weight_decay)
@@ -97,7 +101,7 @@ class QueensDFMRun:
             torch.set_rng_state(torch.Generator(device="cpu").manual_seed(self.seed).get_state())
             if self.cuda_devices:
                 torch.cuda.manual_seed_all(self.seed)
-            self.model = QueensDFM(**self.model_config).to(self.device)
+            self.model = self._build_model().to(self.device)
             self.optimizer = torch.optim.AdamW(
                 self.model.parameters(), lr=self.learning_rate, weight_decay=self.weight_decay,
             )
@@ -105,6 +109,9 @@ class QueensDFMRun:
         self.model.eval()
         if resume and self.checkpoint_path.exists():
             self.load()
+
+    def _build_model(self):
+        return QueensDFM(**self.model_config)
 
     def _capture_rng(self):
         self.cpu_rng = torch.get_rng_state().clone()
@@ -119,14 +126,14 @@ class QueensDFMRun:
         self.checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.checkpoint_path.with_suffix(".pt.tmp")
         torch.save(dict(
-            format_version=CHECKPOINT_FORMAT, model_state_dict=self.model.state_dict(),
+            format_version=self.checkpoint_format, model_state_dict=self.model.state_dict(),
             optimizer_state_dict=self.optimizer.state_dict(), model_config=self.model_config,
             history=self.history, global_step=self.global_step,
             seed=self.seed,
             dataset_sha256=self.puzzles["metadata"]["data_sha256"],
             splits={name: torch.as_tensor(indices.copy()) for name, indices in self.splits.items()},
             torch_rng_state=self.cpu_rng, cuda_rng_state_all=self.cuda_rng,
-            training_config=self._training_config(), conditioning_mode="initial_state_only",
+            training_config=self._training_config(), conditioning_mode=self.conditioning_mode,
             evaluation_config=self.evaluation_config,
             target_optimizer_steps=self.target_steps,
         ), temporary)
@@ -135,8 +142,8 @@ class QueensDFMRun:
     def load(self):
         saved = torch.load(self.checkpoint_path, map_location="cpu", weights_only=True)
         if (
-            saved.get("format_version") != CHECKPOINT_FORMAT
-            or saved.get("conditioning_mode") != "initial_state_only"
+            saved.get("format_version") != self.checkpoint_format
+            or saved.get("conditioning_mode") != self.conditioning_mode
             or saved.get("dataset_sha256") != self.puzzles["metadata"]["data_sha256"]
             or int(saved["seed"]) != self.seed
             or saved["model_config"] != self.model_config
@@ -159,6 +166,21 @@ class QueensDFMRun:
         self.model.eval()
         self.resumed = True
 
+    def _train_batch_loss(self, coloring, endpoint):
+        times = torch.rand(len(coloring), device=self.device)
+        state = _path(coloring, endpoint, times)
+        logits = self.model(state, times) if self.model.use_time_conditioning else self.model(state)
+        return erasure_bce_loss(logits, state, endpoint)
+
+    def _validation_batch_loss(self, coloring, endpoint, generator):
+        losses = []
+        for time in (0.0, 0.2, 0.4, 0.6, 0.8, 0.95):
+            times = torch.full((len(coloring),), time, device=self.device)
+            state = _path(coloring, endpoint, times, generator)
+            logits = self.model(state, times) if self.model.use_time_conditioning else self.model(state)
+            losses.append(erasure_bce_loss(logits, state, endpoint).item())
+        return sum(losses) / len(losses)
+
     @torch.no_grad()
     def _validate(self, loader):
         was_training = self.model.training
@@ -168,13 +190,8 @@ class QueensDFMRun:
         try:
             for coloring, target in loader:
                 coloring, target = coloring.to(self.device), target.to(self.device)
-                for time in (0.0, 0.2, 0.4, 0.6, 0.8, 0.95):
-                    times = torch.full((len(coloring),), time, device=self.device)
-                    state = _path(coloring, target, times, generator)
-                    logits = self.model(state, times) if self.model.use_time_conditioning else self.model(state)
-                    loss = erasure_bce_loss(logits, state, target).item()
-                    total += loss * len(coloring)
-                    count += len(coloring)
+                total += self._validation_batch_loss(coloring, target, generator) * len(coloring)
+                count += len(coloring)
             return total / count
         finally:
             self.model.train(was_training)
@@ -209,11 +226,8 @@ class QueensDFMRun:
                         if self.global_step >= target:
                             break
                         coloring, endpoint = coloring.to(self.device), endpoint.to(self.device)
-                        times = torch.rand(len(coloring), device=self.device)
-                        state = _path(coloring, endpoint, times)
                         self.optimizer.zero_grad(set_to_none=True)
-                        logits = self.model(state, times) if self.model.use_time_conditioning else self.model(state)
-                        loss = erasure_bce_loss(logits, state, endpoint)
+                        loss = self._train_batch_loss(coloring, endpoint)
                         loss.backward()
                         torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.0)
                         self.optimizer.step()

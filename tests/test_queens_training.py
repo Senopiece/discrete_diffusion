@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "notebooks"))
 from _shared.queens_data import fixed_evaluation_splits, split_puzzles
 from _shared.queens_dfm_training import QueensDFMRun, epoch_loss_history
 from _shared.queens_confidence_sampling import load_trained_dfm
+from _shared.queens_rollout import QueensRolloutModel, QueensRolloutRun
 
 
 class TinyDFM(torch.nn.Module):
@@ -40,6 +41,28 @@ def pairs(count=200):
 
 
 class TrainingTests(unittest.TestCase):
+    def test_rollout_runner_uses_eight_passes_in_training_and_validation(self):
+        with tempfile.TemporaryDirectory() as directory, patch(
+            "_shared.queens_rollout.QueensRolloutModel",
+            side_effect=lambda **config: QueensRolloutModel(base_channels=8),
+        ):
+            path = Path(directory) / "rollout.pt"
+            puzzles = pairs()
+            config = dict(batch_size=1, samples_per_epoch=1, epochs=1, validation_puzzles=1)
+            run = QueensRolloutRun(puzzles, path, **config)
+            self.assertIsInstance(run.model, QueensRolloutModel)
+            calls = []
+            hook = run.model.register_forward_hook(
+                lambda model, args, output: calls.append((model.training, torch.is_grad_enabled()))
+            )
+            run.train()
+            hook.remove()
+            self.assertEqual(calls, [(True, False)] * 7 + [(True, True)] + [(False, False)] * 8)
+            saved = torch.load(path, map_location="cpu", weights_only=True)
+            self.assertEqual(saved["format_version"], run.checkpoint_format)
+            self.assertEqual(saved["conditioning_mode"], "fixed_region_coloring")
+            self.assertTrue(QueensRolloutRun(puzzles, path, **config).resumed)
+
     def test_fixed_subsets_are_disjoint_and_repeatable(self):
         full = split_puzzles(200, seed=17)
         selected = fixed_evaluation_splits(full, validation_puzzles=7, test_puzzles=9)

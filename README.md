@@ -108,6 +108,32 @@ curves in different colors, averaged over subsets of the recorded attempts, with
 95% bands from bootstrapping whole puzzles. Results include the step budgets,
 checkpoint and dataset hashes. Running evaluation generates fresh attempts.
 
+## Rollout
+
+`notebooks/qeens/01_02_queens_rollout.ipynb` trains a separate
+eight-pass baseline on the same puzzle splits. The shared U-Net receives the
+fixed one-hot region coloring and a separate queen probability map initialized
+to 0.5 at each cell. Each call replaces the map with the sigmoid of its output logits.
+Full-grid BCE backpropagates through the eighth call alone. The notebook shows
+epoch losses and probability maps with dots marking the stored solution on the last map.
+The evaluation compares the eight highest-scoring cells at each inference
+depth from 1 to 16 calls on the same held-out boards.
+
+The notebook trains the ordered `CONFIGS` list sequentially. `plain` uses
+sigmoid predictions. `sinkhorn2` applies two rounds of row and column
+normalization to each sigmoid prediction. `sinkhorn_relu` uses ReLU scores
+with the same normalization. ReLU requires at least one Sinkhorn iteration.
+The normalization also applies to the final prediction used by BCE and
+decoding. The training cell shows the live loss plot and waits for the queue
+to finish. An interrupt waits for the worker to stop and save its checkpoint.
+Each trained configuration has its own example and contributes a curve to the
+shared solvability plot.
+
+Checkpoints under `artifacts/queens8/rollout_runs/` are scoped by dataset
+and configuration. Changing only `epochs` keeps saved progress. A changed name
+or training setting identifies a new run. Before training, the notebook
+removes managed checkpoints for configurations absent from the current list.
+
 ## Confidence-guided sampling
 
 After training in notebook 01, open

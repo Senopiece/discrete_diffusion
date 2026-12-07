@@ -43,7 +43,11 @@ class QueensDFM(nn.Module):
 
     def forward(self, state, times=None):
         channels = F.one_hot(state.long(), self.num_states).permute(0, 3, 1, 2).float()
-        inputs = torch.cat((channels, self.coordinates.expand(len(state), -1, -1, -1)), 1)
+        return self.forward_channels(channels, times)
+
+    def forward_channels(self, channels, times=None):
+        """Run the network on already encoded grid channels and fixed coordinates."""
+        inputs = torch.cat((channels, self.coordinates.expand(len(channels), -1, -1, -1)), 1)
         if self.use_time_conditioning:
             if times is None:
                 raise ValueError("Times are required when time conditioning is enabled.")

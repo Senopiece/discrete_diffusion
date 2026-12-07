@@ -11,6 +11,7 @@ import traitlets as tl
 class PlotControls(anywidget.AnyWidget):
     groups = tl.List().tag(sync=True)
     selected = tl.Dict().tag(sync=True)
+    browser_trace_keys = tl.List().tag(sync=True)
     stylesheet = tl.Unicode().tag(sync=True)
 
     def __init__(self, groups, selected):
@@ -27,7 +28,7 @@ class PlotControls(anywidget.AnyWidget):
 class SamplingComparison(widgets.GridBox):
     """A chart with independent parameter and layer selectors."""
 
-    def __init__(self, figure, groups, selected, trace_keys):
+    def __init__(self, figure, groups, selected, trace_keys, *, live_filters=False):
         self.controls = PlotControls(groups, selected)
         self.chart = go.FigureWidget(figure)
         self.chart._config = {**self.chart._config, "responsive": True,
@@ -45,12 +46,18 @@ class SamplingComparison(widgets.GridBox):
             ),
         )
         self.add_class("queens-comparison")
-        self.controls.observe(self._selection_changed, names="selected")
+        if live_filters:
+            self.controls.browser_trace_keys = [list(key) for key in trace_keys]
+        else:
+            self.controls.observe(self._selection_changed, names="selected")
         self.controls.on_msg(self._resize_chart)
         self._selection_connected = True
         self._selection_changed()
 
     def _resize_chart(self, widget, event, buffers):
+        if event.get("type") == "apply_filters":
+            self._selection_changed()
+            return
         width = event.get("width")
         if event.get("type") == "chart_resize" and isinstance(width, int) and width >= 10:
             self.chart.update_layout(width=width, autosize=False)
@@ -67,7 +74,8 @@ class SamplingComparison(widgets.GridBox):
     def close(self):
         if getattr(self, "_selection_connected", False):
             self._selection_connected = False
-            self.controls.unobserve(self._selection_changed, names="selected")
+            if not self.controls.browser_trace_keys:
+                self.controls.unobserve(self._selection_changed, names="selected")
             self.controls.on_msg(self._resize_chart, remove=True)
             self.controls.close()
             self.chart.close()
